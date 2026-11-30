@@ -1,0 +1,34 @@
+# SC + TIS on GSM8K with the INT4 KV cache (base_kv4.yaml), AdamW at lr 1e-6 (no weight decay, clip 1.0): score
+# centering on the sampler's top-128 head and token TIS capped at 2.
+hydra:
+  searchpath:
+    - pkg://verl.trainer.config
+
+defaults:
+  - ppo_trainer
+  - base_kv4
+  - _self_
+
+actor_rollout_ref:
+  actor:
+    optim:
+      optimizer: AdamW
+      lr: 1.0e-6
+      weight_decay: 0.0
+      clip_grad: 1.0
+    policy_loss:
+      rollout_correction:
+        rollout_is: token
+        rollout_is_threshold: 2.0
+        score_centering: true
+  rollout:
+    topk_log_probs: 128  # sampler top-k per generated token: the centering head
+
+algorithm:
+  rollout_correction:
+    rollout_is: token
+    rollout_is_threshold: 2.0
+    score_centering: true
+
+trainer:
+  experiment_name: check_gsm8k_06b_kv4_adamw_sc_tis_p${data.train_batch_size}_seed${actor_rollout_ref.rollout.seed}

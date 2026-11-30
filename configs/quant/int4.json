@@ -1,0 +1,28 @@
+{
+  "quant_method": "compressed-tensors",
+  "format": "pack-quantized",
+  "quantization_status": "compressed",
+  "config_groups": {
+    "w4": {
+      "targets": [
+        "re:.*self_attn\\.(q|k|v|o)_proj$",
+        "re:.*mlp\\.(gate|up|down)_proj$"
+      ],
+      "weights": {
+        "num_bits": 4,
+        "type": "int",
+        "symmetric": true,
+        "group_size": 128,
+        "strategy": "group",
+        "dynamic": false,
+        "observer": "memoryless_minmax",
+        "observer_kwargs": {}
+      },
+      "format": "pack-quantized"
+    }
+  },
+  "ignore": [],
+  "kv_cache_scheme": null,
+  "sparsity_config": {},
+  "global_compression_ratio": null
+}

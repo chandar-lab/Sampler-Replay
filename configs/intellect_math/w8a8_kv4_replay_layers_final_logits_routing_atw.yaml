@@ -1,0 +1,49 @@
+# Sampler Replay + ATW on INTELLECT-2 math with the W8A8 + INT4 KV sampler: w8a8_kv4_replay_layers_final_logits.yaml
+# with routing replay (each MoE layer uses vLLM's experts, rollout.enable_rollout_routing_replay) and Activation Trust
+# Weighting at tau 0.3, each token's REINFORCE term weighted by max(0, 1 - d / tau), d = 1 - the lowest cosine over the
+# decoder layers between the trainer's layer output and the sampler's at the position that sampled the token
+# (docs/replay.md).
+hydra:
+  searchpath:
+    - pkg://verl.trainer.config
+
+defaults:
+  - ppo_trainer
+  - base_w8a8_kv4
+  - _self_
+
+actor_rollout_ref:
+  actor:
+    policy_loss:
+      loss_mode: bypass_mode
+      rollout_correction:
+        bypass_mode: true
+        loss_type: reinforce
+        rollout_is: null
+        rollout_is_threshold: 2.0  # unused without rollout_is; must match the algorithm block
+        score_centering: false
+  rollout:
+    enable_rollout_routing_replay: true
+    custom:
+      replay: [layers, final, logits]
+      atw_threshold: 0.3
+
+algorithm:
+  rollout_correction:
+    bypass_mode: true
+    loss_type: reinforce
+    rollout_is: null
+    rollout_is_threshold: 2.0
+    score_centering: false
+
+ray_kwargs:
+  ray_init:
+    runtime_env:
+      env_vars:
+        # replay files on the node's local disk, not in RAM: a step's layers and logits files reach ~60 GB at
+        # 128 x 1,024 tokens, beside the trainer's host-offloaded state (docs/replay.md)
+        SAMPLER_REPLAY_DIR: ${oc.env:SLURM_TMPDIR}/sampler_replay
+
+trainer:
+  experiment_name: intellect_math_30b_w8a8kv4_replay_layers_final_logits_routing_atw${actor_rollout_ref.rollout.custom.atw_threshold}_seed${actor_rollout_ref.rollout.seed}
+  total_training_steps: 800  # as the paper's sweep (constant lr: the stop changes nothing before it)

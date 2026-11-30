@@ -1,0 +1,31 @@
+# SC + TIS on INTELLECT-2 math with the W8A8 + INT4 KV sampler (base_w8a8_kv4.yaml): score centering on the sampler's
+# top-128 head and token TIS capped at 2 (the paper's TIS: rl.is.level=token, rl.is.high=2.0, rl.is.outside=clamp);
+# REINFORCE in bypass mode, both rollout_correction blocks (they must match, verl/utils/config.py). Not in the paper's
+# sweep, whose SC arm has no IS weight (w8a8_kv4_sc.yaml).
+hydra:
+  searchpath:
+    - pkg://verl.trainer.config
+
+defaults:
+  - ppo_trainer
+  - base_w8a8_kv4
+  - _self_
+
+actor_rollout_ref:
+  actor:
+    policy_loss:
+      rollout_correction:
+        rollout_is: token
+        rollout_is_threshold: 2.0
+        score_centering: true
+  rollout:
+    topk_log_probs: 128  # sampler top-k per generated token: the centering head (verl raises vLLM max_logprobs)
+
+algorithm:
+  rollout_correction:
+    rollout_is: token
+    rollout_is_threshold: 2.0
+    score_centering: true
+
+trainer:
+  experiment_name: intellect_math_30b_w8a8kv4_sc_tis_seed${actor_rollout_ref.rollout.seed}

@@ -1,0 +1,37 @@
+{
+  "quant_method": "compressed-tensors",
+  "format": "int-quantized",
+  "quantization_status": "compressed",
+  "config_groups": {
+    "w8a8": {
+      "targets": [
+        "re:.*self_attn\\.(q|k|v|o)_proj$",
+        "re:.*mlp\\.(gate|up|down)_proj$"
+      ],
+      "weights": {
+        "num_bits": 8,
+        "type": "int",
+        "symmetric": true,
+        "strategy": "channel",
+        "dynamic": false,
+        "zp_dtype": null,
+        "observer": "memoryless_minmax",
+        "observer_kwargs": {}
+      },
+      "input_activations": {
+        "num_bits": 8,
+        "type": "int",
+        "symmetric": true,
+        "strategy": "token",
+        "dynamic": true,
+        "zp_dtype": null,
+        "observer_kwargs": {}
+      },
+      "format": "int-quantized"
+    }
+  },
+  "ignore": [],
+  "kv_cache_scheme": null,
+  "sparsity_config": {},
+  "global_compression_ratio": null
+}

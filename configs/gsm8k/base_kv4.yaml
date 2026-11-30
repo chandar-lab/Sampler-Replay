@@ -1,0 +1,31 @@
+# base.yaml with an INT4 KV cache in the sampler (kv_cache_dtype int4_per_token_head; verl/sampler_replay/int4_kv.py,
+# docs/quantization.md): K and V stored in 4 bits per token and KV head with an FP16 scale and offset, Q and K rotated
+# by the normalized Hadamard transform, attention on BF16 operands. The sampler's weights stay BF16 (the checkpoint's,
+# tied head). A prefill attends in BF16 over its own K/V, so each prompt is prefilled whole (no chunked prefill).
+# Plain SGD at lr 0.01 (no momentum, no weight decay, no clipping) for 1000 steps, which the leaves (*_adamw) replace by
+# AdamW; validated on GSM8K Platinum's hard 100 problems (platinum_hard100.parquet, tools/prepare_data.py gsm8k), 32
+# samples a problem.
+defaults:
+  - base
+  - _self_
+
+data:
+  val_files: ${oc.env:SAMPLER_REPLAY_SCRATCH}/data/gsm8k/platinum_hard100.parquet
+
+actor_rollout_ref:
+  actor:
+    optim:
+      optimizer: SGD
+      lr: 0.01
+      weight_decay: 0.0
+      clip_grad: 1.0e+9  # no clipping
+  rollout:
+    enable_chunked_prefill: false
+    engine_kwargs:
+      vllm:
+        kv_cache_dtype: int4_per_token_head  # its write and attention replaced by verl/sampler_replay/int4_kv.py
+    val_kwargs:
+      n: 32
+
+trainer:
+  total_training_steps: 1000

@@ -1,0 +1,46 @@
+# Sampler Replay on INTELLECT-2 math with the W8A8 + INT4 KV sampler (base_w8a8_kv4.yaml): REINFORCE in bypass mode
+# (no IS, no SC) replaying the residual stream into every layer and the final norm, the final-norm output and the logits
+# (docs/replay.md): the sampler's head is INT8, so its logits are replayed from files. The routers are not replayed:
+# each MoE layer routes with the trainer's own router on the replayed input.
+hydra:
+  searchpath:
+    - pkg://verl.trainer.config
+
+defaults:
+  - ppo_trainer
+  - base_w8a8_kv4
+  - _self_
+
+actor_rollout_ref:
+  actor:
+    policy_loss:
+      loss_mode: bypass_mode
+      rollout_correction:
+        bypass_mode: true
+        loss_type: reinforce
+        rollout_is: null
+        rollout_is_threshold: 2.0  # unused without rollout_is; must match the algorithm block
+        score_centering: false
+  rollout:
+    enable_rollout_routing_replay: false  # the routers are not replayed
+    custom:
+      replay: [layers, final, logits]
+
+algorithm:
+  rollout_correction:
+    bypass_mode: true
+    loss_type: reinforce
+    rollout_is: null
+    rollout_is_threshold: 2.0
+    score_centering: false
+
+ray_kwargs:
+  ray_init:
+    runtime_env:
+      env_vars:
+        # replay files on the node's local disk, not in RAM: a step's layers and logits files reach ~60 GB at
+        # 128 x 1,024 tokens, beside the trainer's host-offloaded state (docs/replay.md)
+        SAMPLER_REPLAY_DIR: ${oc.env:SLURM_TMPDIR}/sampler_replay
+
+trainer:
+  experiment_name: intellect_math_30b_w8a8kv4_replay_layers_final_logits_seed${actor_rollout_ref.rollout.seed}

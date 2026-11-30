@@ -1,0 +1,43 @@
+# Sampler Replay on Sokoban with the W8A8 + INT4 KV sampler (base_w8a8_kv4.yaml): REINFORCE in bypass mode replaying
+# the residual stream into every layer and the final norm and the final-norm output (docs/replay.md), no SC or TIS.
+hydra:
+  searchpath:
+    - pkg://verl.trainer.config
+
+defaults:
+  - ppo_trainer
+  - base_w8a8_kv4
+  - _self_
+
+actor_rollout_ref:
+  actor:
+    policy_loss:
+      loss_mode: bypass_mode
+      rollout_correction:
+        bypass_mode: true
+        loss_type: reinforce
+        rollout_is: null
+        rollout_is_threshold: 2.0  # unused without rollout_is; must match the algorithm block
+        score_centering: false
+  rollout:
+    custom:
+      replay: [layers, final]
+
+algorithm:
+  rollout_correction:
+    bypass_mode: true
+    loss_type: reinforce
+    rollout_is: null
+    rollout_is_threshold: 2.0
+    score_centering: false
+
+ray_kwargs:
+  ray_init:
+    runtime_env:
+      env_vars:
+        # replay files on the node's local disk, not in RAM: 256 trajectories near the 8k cap are ~350 GiB a step at
+        # 185 KiB per token (docs/replay.md)
+        SAMPLER_REPLAY_DIR: ${oc.env:SLURM_TMPDIR}/sampler_replay
+
+trainer:
+  experiment_name: sokoban_3box_4b_w8a8kv4_replay_layers_final_seed${actor_rollout_ref.rollout.seed}

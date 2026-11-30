@@ -1,0 +1,38 @@
+# SC on DAPO-en with the W4A8 + INT4 KV sampler (base_w4a8_kv4.yaml: INT4 attention and MLP weights on INT8 activations,
+# INT4 KV cache; the head and the embedding are not quantized, BF16 and tied): score centering on the sampler's top-128
+# head, no IS weight, REINFORCE in bypass mode, both rollout_correction blocks (they must match, verl/utils/config.py).
+# DAPO-en's data (tools/prepare_data.py dapo_en): 14,122 English prompts and AIME 2024/2025 in DAPO's "Answer:" format
+# through Qwen's chat template, DAPO's +-1 reward (math_dapo).
+hydra:
+  searchpath:
+    - pkg://verl.trainer.config
+
+defaults:
+  - ppo_trainer
+  - base_w4a8_kv4
+  - _self_
+
+data:
+  train_files: ${oc.env:SAMPLER_REPLAY_SCRATCH}/data/dapo_en/train.parquet
+  val_files:
+    - ${oc.env:SAMPLER_REPLAY_SCRATCH}/data/dapo_en/aime2024.parquet
+    - ${oc.env:SAMPLER_REPLAY_SCRATCH}/data/dapo_en/aime2025.parquet
+
+actor_rollout_ref:
+  actor:
+    policy_loss:
+      rollout_correction:
+        rollout_is: null
+        rollout_is_threshold: 2.0  # unused without rollout_is; must match the algorithm block
+        score_centering: true
+  rollout:
+    topk_log_probs: 128  # sampler top-k per generated token: the centering head (verl raises vLLM max_logprobs)
+
+algorithm:
+  rollout_correction:
+    rollout_is: null
+    rollout_is_threshold: 2.0
+    score_centering: true
+
+trainer:
+  experiment_name: dapo_en_4b_w4a8kv4_sc_seed${actor_rollout_ref.rollout.seed}

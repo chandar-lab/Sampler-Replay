@@ -1,0 +1,115 @@
+# GSM8K with Qwen/Qwen3-0.6B-Base, synchronous: the recipe of the GSM8K runs, after ReAPO's Qwen3-0.6B baseline
+# (github.com/Nghi-Dao/ReAPO, commands/qwen0.6b_baseline.sh). base_kv4.yaml (an INT4 KV cache) and base_stale64.yaml
+# (staleness 64) build on it; their leaves choose the loss.
+#
+# REINFORCE in bypass mode, GRPO advantages centered in the group without the std, the token mean over the batch, one
+# optimizer step per batch, no KL, no entropy bonus, no dynamic sampling, T = 1 without top-p / top-k for training and
+# validation. As ReAPO: GSM8K's 7,473 training problems with its \boxed{} instruction and GSM8K Platinum for validation
+# (tools/prepare_data.py gsm8k), the tokenizer's chat template, prompts up to 1024 tokens, 16 responses per prompt,
+# AdamW at a constant lr 1e-6 without warmup (verl's weight decay 0.01). Unlike ReAPO (in parentheses): responses up to
+# 4096 tokens (2048), gradient clipping at 1.0 (0.3), T = 1 (0.6), 500 steps (10 epochs, ~1,160 steps).
+
+data:
+  train_files: ${oc.env:SAMPLER_REPLAY_SCRATCH}/data/gsm8k/train.parquet
+  val_files: ${oc.env:SAMPLER_REPLAY_SCRATCH}/data/gsm8k/platinum.parquet
+  train_batch_size: 4  # prompts per step (x rollout.n = 64 trajectories)
+  val_batch_size: null  # all of GSM8K Platinum
+  max_prompt_length: 1024
+  max_response_length: 4096
+  filter_overlong_prompts: false
+  truncation: error
+  shuffle: true
+  seed: ${actor_rollout_ref.rollout.seed}  # one data order per run seed, the same in every arm
+  return_raw_chat: true
+
+reward:
+  custom_reward_function:
+    path: pkg://verl.utils.reward_score.intellect_math  # verl's math_verify, 0/1
+    name: compute_score
+
+actor_rollout_ref:
+  model:
+    path: Qwen/Qwen3-0.6B-Base
+    use_remove_padding: true
+    enable_gradient_checkpointing: true
+    use_liger: true
+  actor:
+    strategy: fsdp2
+    optim:
+      optimizer: AdamW
+      lr: 1.0e-6
+      clip_grad: 1.0
+    ppo_mini_batch_size: ${data.train_batch_size}  # one optimizer step per rollout batch
+    ppo_epochs: 1
+    use_dynamic_bsz: true
+    ppo_max_token_len_per_gpu: 32768
+    use_kl_loss: false
+    entropy_coeff: 0.0
+    loss_agg_mode: token-mean
+    policy_loss:
+      loss_mode: bypass_mode
+      rollout_correction:
+        bypass_mode: true
+        loss_type: reinforce
+        rollout_is: null
+        rollout_is_threshold: 2.0
+        rollout_rs: null
+        rollout_is_batch_normalize: false
+        score_centering: false
+    data_loader_seed: ${actor_rollout_ref.rollout.seed}
+    fsdp_config:
+      seed: ${actor_rollout_ref.rollout.seed}
+  ref:
+    fsdp_config:
+      seed: ${actor_rollout_ref.rollout.seed}
+  rollout:
+    name: vllm
+    seed: 0  # the run seed; every other seed follows it (seed N: actor_rollout_ref.rollout.seed=N)
+    n: 16
+    temperature: 1.0
+    top_p: 1.0
+    top_k: -1
+    calculate_log_probs: true  # sampler logprobs: bypass-mode anchor and mismatch metrics
+    tensor_model_parallel_size: 1  # one vLLM replica per GPU
+    gpu_memory_utilization: 0.75  # nothing is offloaded; the 0.6B trainer keeps ~2-3 GB per GPU during generation
+    max_model_len: 5120  # max_prompt_length + max_response_length
+    enable_prefix_caching: false  # replay needs every request to compute its own prompt; kept off in every arm
+    log_prob_max_token_len_per_gpu: 32768
+    val_kwargs:  # as training samples
+      n: 8
+      do_sample: true
+      temperature: 1.0
+      top_p: 1.0
+      top_k: -1
+
+algorithm:
+  adv_estimator: grpo
+  norm_adv_by_std_in_grpo: false
+  use_kl_in_reward: false
+  rollout_correction:
+    bypass_mode: true  # old_log_prob = sampler log-probs
+    loss_type: reinforce
+    rollout_is: null
+    rollout_is_threshold: 2.0
+    score_centering: false
+
+ray_kwargs:
+  ray_init:
+    runtime_env:
+      env_vars:  # every arm samples with the same vLLM: the V1 model runner, the one replay patches (docs/replay.md)
+        VLLM_USE_V2_MODEL_RUNNER: "0"
+        VLLM_DISABLE_COMPILE_CACHE: "1"  # its key ignores the hidden-state outputs replay adds to the compiled graph
+
+trainer:
+  project_name: sampler-replay
+  logger: [console, wandb]
+  total_training_steps: 500
+  test_freq: 50
+  save_freq: 20
+  max_actor_ckpt_to_keep: 1
+  val_before_train: true
+  log_val_generations: 10
+  resume_mode: auto
+  default_local_dir: ${oc.env:SAMPLER_REPLAY_CKPT_DIR}/gsm8k/${trainer.experiment_name}
+  v1:
+    trainer_mode: sync  # staleness 0

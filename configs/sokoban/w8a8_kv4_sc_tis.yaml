@@ -1,0 +1,29 @@
+# SC + TIS on Sokoban with the W8A8 + INT4 KV sampler (base_w8a8_kv4.yaml): score centering on the sampler's top-128
+# head and token TIS capped at 2, REINFORCE in bypass mode.
+hydra:
+  searchpath:
+    - pkg://verl.trainer.config
+
+defaults:
+  - ppo_trainer
+  - base_w8a8_kv4
+  - _self_
+
+actor_rollout_ref:
+  actor:
+    policy_loss:
+      rollout_correction:
+        rollout_is: token
+        rollout_is_threshold: 2.0
+        score_centering: true
+  rollout:
+    topk_log_probs: 128
+
+algorithm:
+  rollout_correction:
+    rollout_is: token
+    rollout_is_threshold: 2.0
+    score_centering: true
+
+trainer:
+  experiment_name: sokoban_3box_4b_w8a8kv4_sc_tis_seed${actor_rollout_ref.rollout.seed}

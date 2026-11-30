@@ -1,0 +1,38 @@
+# SC + TIS with the blog's own model, Qwen/Qwen3.5-0.8B-Base (24 layers: 18 gated delta-net, 6 full attention; tied
+# head; a vision tower that text never reaches), on base_stale64.yaml at B 32: the Drift and Distance blog's Figure 15
+# run N=64 B=32 CAP=2 SC=true. The trainer runs the gated delta-net with fla's Triton chunk kernel on packed sequences
+# (verl/models/transformers/qwen3_5.py); vLLM prefills it with its Triton kernel, its choice below Hopper and the blog's
+# gdn_prefill_backend.
+hydra:
+  searchpath:
+    - pkg://verl.trainer.config
+
+defaults:
+  - ppo_trainer
+  - base_stale64
+  - _self_
+
+data:
+  train_batch_size: 256  # prompts per rollout: 64 SGD steps x 4
+
+actor_rollout_ref:
+  model:
+    path: Qwen/Qwen3.5-0.8B-Base
+  actor:
+    ppo_mini_batch_size: 4  # prompts per SGD step (x rollout.n = B 32 responses)
+    policy_loss:
+      rollout_correction:
+        rollout_is: token
+        rollout_is_threshold: 2.0
+        score_centering: true
+  rollout:
+    topk_log_probs: 32  # sampler top-k per generated token: the centering head, as the blog's
+
+algorithm:
+  rollout_correction:
+    rollout_is: token
+    rollout_is_threshold: 2.0
+    score_centering: true
+
+trainer:
+  experiment_name: gsm8k_qwen35_08b_stale64_sc_tis_b32_seed${actor_rollout_ref.rollout.seed}

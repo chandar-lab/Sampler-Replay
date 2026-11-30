@@ -1,0 +1,140 @@
+# Single-turn Sokoban (Reasoning Gym 3-box boards, strict simulator reward) with Qwen/Qwen3-4B-Instruct-2507 and a
+# W8A8 + INT4 KV sampler, sync. The sampler and the recipe are configs/qwen3-4b-base-math/base_w8a8_kv4.yaml's: INT8
+# weights (one scale per output channel) and per-token INT8 activations on every attention and MLP projection
+# (configs/quant/int8_layers.json, vLLM's CUTLASS kernel), head and embedding BF16 and tied; the INT4 KV cache of
+# verl/sampler_replay/int4_kv.py (docs/quantization.md); one update per step, REINFORCE in bypass mode, GRPO advantages
+# without the group's std, seq-mean-token-sum-norm. The task: tools/prepare_data.py sokoban (10,000 train boards, 1,000
+# eval, 128 of them for validation), prompts of 195-225 tokens, 8k responses
+# (responses start near the cap), 32 boards x 8 samples per step, sampled mean@8 on the 128 eval boards every 50 steps,
+# 600 steps. The leaves choose the loss.
+data:
+  train_files: ${oc.env:SAMPLER_REPLAY_SCRATCH}/data/sokoban_3box/train.parquet
+  val_files: ${oc.env:SAMPLER_REPLAY_SCRATCH}/data/sokoban_3box/eval128.parquet
+  train_batch_size: 32  # boards per step (x rollout.n = 256 trajectories); 312 steps per pass over the 10,000
+  val_batch_size: null  # all 128 fixed eval boards
+  max_prompt_length: 512
+  max_response_length: 8192
+  filter_overlong_prompts: false
+  truncation: error
+  shuffle: true
+  seed: ${actor_rollout_ref.rollout.seed}
+  return_raw_chat: true
+
+reward:
+  custom_reward_function:
+    path: pkg://verl.utils.reward_score.sokoban
+    name: compute_score
+
+actor_rollout_ref:
+  model:
+    path: Qwen/Qwen3-4B-Instruct-2507
+    use_remove_padding: true
+    enable_gradient_checkpointing: true
+    use_liger: true
+  actor:
+    strategy: fsdp2
+    data_loader_seed: ${actor_rollout_ref.rollout.seed}
+    optim:
+      optimizer: AdamW
+      lr: 1.0e-6
+      weight_decay: 0.0
+      betas: [0.9, 0.999]
+      lr_scheduler_type: constant
+      lr_warmup_steps: 0
+      clip_grad: 1.0
+    fsdp_config:
+      offload_policy: false
+      seed: ${actor_rollout_ref.rollout.seed}
+      ulysses_sequence_parallel_size: 1
+    ppo_mini_batch_size: 32  # == train_batch_size: one update per step
+    ppo_epochs: 1
+    use_dynamic_bsz: true
+    ppo_max_token_len_per_gpu: 17408  # 2 x (prompt + response)
+    use_kl_loss: false
+    entropy_coeff: 0.0
+    calculate_entropy: true  # logs actor/entropy_loss, aggregated as the loss (per-sequence sum / loss_scale_factor)
+    loss_agg_mode: seq-mean-token-sum-norm
+    loss_scale_factor: 8192  # = max_response_length
+    policy_loss:
+      loss_mode: bypass_mode
+      rollout_correction:
+        bypass_mode: true
+        loss_type: reinforce
+        rollout_is: null
+        rollout_is_threshold: 2.0
+        rollout_is_batch_normalize: false
+        rollout_rs: null
+        score_centering: false
+  ref:
+    fsdp_config:
+      seed: ${actor_rollout_ref.rollout.seed}
+  rollout:
+    name: vllm
+    seed: 0  # the run seed; every other seed follows it (seed N: actor_rollout_ref.rollout.seed=N)
+    n: 8
+    temperature: 1.0
+    top_p: 1.0
+    top_k: -1
+    calculate_log_probs: true  # sampler logprobs: bypass-mode anchor and mismatch metrics
+    tensor_model_parallel_size: 1  # one vLLM replica per GPU
+    gpu_memory_utilization: 0.7  # the trainer's weights and Adam state stay on the GPU during rollout
+    max_model_len: 8704  # prompt + response
+    enable_prefix_caching: false  # replay: each request computes its own prompt; INT4 prefill: its whole context
+    enable_chunked_prefill: false  # each prompt prefilled whole: the INT4 prefill is BF16 attention over its own K/V
+    max_num_batched_tokens: 8704  # vLLM's floor without chunked prefill (>= max_model_len)
+    load_format: dummy  # verl's first weight sync ships the INT8 weights
+    quantization:
+      config_file: configs/quant/int8_layers.json
+    engine_kwargs:
+      vllm:
+        linear_backend: cutlass  # vLLM's INT8 GEMM
+        moe_backend: auto
+        kv_cache_dtype: int4_per_token_head  # its write and attention replaced by verl/sampler_replay/int4_kv.py
+    custom:
+      rounded_add_norm: true  # vLLM's add + RMSNorm on the recorded bf16 stream (verl/sampler_replay/add_norm.py)
+    val_kwargs:
+      n: 8
+      do_sample: true
+      temperature: 1.0
+      top_p: 1.0
+      top_k: -1
+
+algorithm:
+  adv_estimator: grpo
+  norm_adv_by_std_in_grpo: false
+  use_kl_in_reward: false
+  filter_groups:
+    enable: false  # no dynamic sampling
+  rollout_correction:
+    bypass_mode: true
+    loss_type: reinforce
+    rollout_is: null
+    rollout_is_threshold: 2.0
+    rollout_rs: null
+    score_centering: false
+
+ray_kwargs:
+  ray_init:
+    runtime_env:
+      env_vars:
+        VLLM_USE_V2_MODEL_RUNNER: "0"
+        VLLM_DISABLE_COMPILE_CACHE: "1"
+        TORCHINDUCTOR_EMULATE_PRECISION_CASTS: "1"
+
+trainer:
+  nnodes: 1
+  n_gpus_per_node: 4
+  project_name: sampler-replay
+  logger: [console, wandb]
+  total_epochs: 10
+  total_training_steps: 600
+  val_before_train: true
+  test_freq: 50
+  save_freq: 10
+  max_actor_ckpt_to_keep: 2
+  log_val_generations: 10
+  resume_mode: auto
+  default_local_dir: ${oc.env:SAMPLER_REPLAY_CKPT_DIR}/sokoban/${trainer.experiment_name}
+  validation_data_dir: ${trainer.default_local_dir}/val_generations
+  v1:
+    trainer_mode: sync

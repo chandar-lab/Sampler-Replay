@@ -1,0 +1,137 @@
+# Qwen3-4B-Base on math with a W4A8 + INT4 KV sampler: INT4 weights (symmetric, groups of 128, round to nearest) on
+# every attention and MLP projection (configs/quant/int4.json), run by vLLM's Marlin with each token's activations in
+# INT8 (VLLM_MARLIN_INPUT_DTYPE=int8); the head and the embedding are not quantized (BF16, tied); the INT4 KV cache of
+# verl/sampler_replay/int4_kv.py (docs/quantization.md), so attention has BF16 operands. Marlin repacks the INT4
+# weights, so each weight sync goes through vLLM's layerwise reload (rollout.custom.layerwise_reload).
+# The recipe: Qwen's chat template, 16 prompts x 16 samples and one update per step, the trainer entirely on the GPUs,
+# prompts up to 1k tokens and responses up to 16k, GRPO advantages without the group's std, seq-mean-token-sum-norm at
+# scale 16384, no dynamic sampling, AdamW at a constant lr 1e-6, 500 steps. The leaves choose the data (DAPO-en,
+# tools/prepare_data.py dapo_en) and the loss.
+data:
+  train_batch_size: 16
+  # drops 8 of DAPO-en's 14,122 prompts (median 139 tokens through Qwen's chat template, longest 1,548); AIME 2024 and
+  # 2025 fit (longest 890)
+  max_prompt_length: 1024
+  max_response_length: 16384
+  filter_overlong_prompts: true
+  truncation: error
+  shuffle: true
+  seed: ${actor_rollout_ref.rollout.seed}
+  return_raw_chat: true
+
+actor_rollout_ref:
+  model:
+    path: Qwen/Qwen3-4B-Base
+    custom_chat_template: null  # the tokenizer's (Qwen's) chat template
+    use_remove_padding: true
+    enable_gradient_checkpointing: true
+    use_liger: true
+  actor:
+    strategy: fsdp2
+    data_loader_seed: ${actor_rollout_ref.rollout.seed}
+    optim:
+      optimizer: AdamW
+      lr: 1.0e-6
+      weight_decay: 0.0
+      betas: [0.9, 0.999]
+      lr_scheduler_type: constant
+      lr_warmup_steps: 0
+      clip_grad: 1.0
+    fsdp_config:
+      offload_policy: false
+      seed: ${actor_rollout_ref.rollout.seed}
+      ulysses_sequence_parallel_size: 1
+    ppo_mini_batch_size: 16  # == train_batch_size: one update per step
+    ppo_epochs: 1
+    use_dynamic_bsz: true
+    ppo_max_token_len_per_gpu: 17408  # prompt + response
+    use_kl_loss: false
+    entropy_coeff: 0.0
+    calculate_entropy: true  # logs actor/entropy_loss, the token-mean entropy; with entropy_coeff 0 it adds no gradient
+    loss_agg_mode: seq-mean-token-sum-norm
+    loss_scale_factor: 16384
+    policy_loss:
+      loss_mode: bypass_mode
+      rollout_correction:
+        bypass_mode: true
+        loss_type: reinforce
+        rollout_is: null
+        rollout_is_threshold: 2.0
+        rollout_is_batch_normalize: false
+        rollout_rs: null
+        score_centering: false
+  ref:
+    fsdp_config:
+      seed: ${actor_rollout_ref.rollout.seed}
+  rollout:
+    name: vllm
+    seed: 0  # the run seed; every other seed follows it (seed N: actor_rollout_ref.rollout.seed=N)
+    n: 16
+    temperature: 1.0
+    top_p: 1.0
+    top_k: -1
+    calculate_log_probs: true  # sampler logprobs: bypass-mode anchor and mismatch metrics
+    tensor_model_parallel_size: 1  # one vLLM replica per GPU
+    gpu_memory_utilization: 0.7  # the trainer's weights and Adam state stay on the GPU during rollout
+    max_model_len: 17408  # prompt + response
+    enable_prefix_caching: false  # replay: each request computes its own prompt; INT4 prefill: its whole context
+    enable_chunked_prefill: false  # each prompt prefilled whole: the INT4 prefill is BF16 attention over its own K/V
+    max_num_batched_tokens: 17408  # vLLM's floor without chunked prefill (>= max_model_len)
+    load_format: dummy  # verl's first weight sync ships the INT4 weights
+    quantization:
+      config_file: configs/quant/int4.json
+    engine_kwargs:
+      vllm:
+        linear_backend: marlin  # auto picks Machete on H100, which runs W4A16 and ignores VLLM_MARLIN_INPUT_DTYPE
+        moe_backend: auto
+        kv_cache_dtype: int4_per_token_head  # its write and attention replaced by verl/sampler_replay/int4_kv.py
+    custom:
+      rounded_add_norm: true  # vLLM's add + RMSNorm on the recorded bf16 stream (verl/sampler_replay/add_norm.py)
+      layerwise_reload: true  # refits Marlin's repacked INT4 weights at each sync (vllm_rollout/utils.py)
+    val_kwargs:
+      n: 32
+      do_sample: true
+      temperature: 1.0
+      top_p: 1.0
+      top_k: -1
+
+algorithm:
+  adv_estimator: grpo
+  norm_adv_by_std_in_grpo: false
+  use_kl_in_reward: false
+  filter_groups:
+    enable: false  # no dynamic sampling
+  rollout_correction:
+    bypass_mode: true
+    loss_type: reinforce
+    rollout_is: null
+    rollout_is_threshold: 2.0
+    rollout_rs: null
+    score_centering: false
+
+ray_kwargs:
+  ray_init:
+    runtime_env:
+      env_vars:
+        VLLM_USE_V2_MODEL_RUNNER: "0"
+        VLLM_DISABLE_COMPILE_CACHE: "1"
+        TORCHINDUCTOR_EMULATE_PRECISION_CASTS: "1"
+        VLLM_MARLIN_INPUT_DTYPE: int8  # Marlin quantizes each token's activations to INT8: W4A8
+
+trainer:
+  nnodes: 1
+  n_gpus_per_node: 4
+  project_name: sampler-replay
+  logger: [console, wandb]
+  total_epochs: 10
+  total_training_steps: 500
+  val_before_train: false
+  test_freq: 50
+  save_freq: 10
+  max_actor_ckpt_to_keep: 1
+  log_val_generations: 10
+  resume_mode: auto
+  default_local_dir: ${oc.env:SAMPLER_REPLAY_CKPT_DIR}/qwen3-4b-base-math/${trainer.experiment_name}
+  validation_data_dir: ${trainer.default_local_dir}/val_generations
+  v1:
+    trainer_mode: sync

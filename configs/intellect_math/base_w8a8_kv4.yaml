@@ -1,0 +1,134 @@
+# Qwen3-30B-A3B-Base on INTELLECT-2 math with the W8A8 + INT4 KV sampler: the score-centering paper's 30B math run
+# (github.com/martin-marek/score-centering, sweeps/30b_math.yaml, its dtypes.sampler=int8 sampler.kv_quant_bits=4
+# cell) with this repository's quantization: INT8 weights (one scale per output channel) on per-token INT8 activations
+# in every attention projection, routed expert and the head (CUTLASS; vLLM's Triton INT8 MoE), INT8 embedding rows,
+# the router in BF16 (configs/quant/int8.json), and the paper's INT4 KV cache: K and V rounded per (token, KV head) to
+# a symmetric 4-bit grid, no rotation, in vLLM's BF16 cache (verl/sampler_replay/int4_kv_plain.py). The head being
+# INT8, the replay arms replay the logits too. The paper's strict reward: only the last \boxed{} counts. Otherwise the
+# paper's sweep: 1,024-token sequences (prompt and response together), plain SGD without gradient clipping; 1,000
+# steps; no validation, as the paper reports the training reward. vLLM's arithmetic brought to the trainer's in every
+# arm (Inductor's emulated casts and the rounded add-norm, docs/quantization.md). The leaves choose the loss and what
+# the trainer replays. Data: tools/prepare_data.py intellect_math.
+#
+# As the paper's code (train_rl.py, losses.py): 16 prompts x 8 samples, T = 1 without top-p / top-k, one plain SGD
+# step per batch, REINFORCE with group-centered advantages and the token mean over the batch, staleness 0
+# (trainer_mode sync). It centers rewards mapped to +-1 and verl 0/1, so verl's advantages and gradient are half as
+# large (lr below). vLLM at TP 1 in every arm (replay needs one writer per request; the paper samples at TP 4), so
+# every arm samples alike. The trainer keeps its fp32 weights and gradients in host RAM (FSDP2 offload_policy), leaving
+# the GPUs to the packed micro-batches; with that and every rank loading the BF16 checkpoint at start, a 4-GPU node
+# needs several hundred GB of host RAM.
+
+data:
+  train_files: ${oc.env:SAMPLER_REPLAY_SCRATCH}/data/intellect_math/seed${actor_rollout_ref.rollout.seed}/train.parquet
+  # loaded even with validation off
+  val_files: ${oc.env:SAMPLER_REPLAY_SCRATCH}/data/intellect_math/seed0/eval.parquet
+  train_batch_size: 16  # problems per step (x rollout.n = 128 trajectories), JAX rl.num_prompts
+  max_prompt_length: 1024  # prompts are 82 tokens at the median; the data tool drops the 21 longer than 1,024
+  max_response_length: 1024  # rollout.max_model_len caps each response at 1,024 minus its prompt, as the paper
+  filter_overlong_prompts: false
+  truncation: error
+  shuffle: false  # train.parquet is the JAX run's training order
+  seed: ${actor_rollout_ref.rollout.seed}
+  return_raw_chat: true
+
+reward:
+  custom_reward_function:
+    path: pkg://verl.utils.reward_score.intellect_math
+    name: compute_score_strict  # the paper's: the last \boxed{} math-verified, 0 without one
+
+actor_rollout_ref:
+  model:
+    path: Qwen/Qwen3-30B-A3B-Base
+    custom_chat_template: "{{ messages[0]['content'] }}"  # JAX's text prompt: no template
+    use_remove_padding: true
+    enable_gradient_checkpointing: true
+    use_liger: true
+  actor:
+    strategy: fsdp2
+    optim:
+      optimizer: SGD
+      lr: 0.02  # the paper's lr 0.01: its +-1 rewards make advantages and gradient twice verl's 0/1 ones
+      weight_decay: 0.0
+      clip_grad: .inf  # no clipping, as the paper's optax.sgd (verl needs a value: min(1, inf / norm) = 1)
+    ppo_mini_batch_size: 16  # == train_batch_size: one optimizer step per rollout batch
+    ppo_epochs: 1
+    use_dynamic_bsz: true
+    # Tokens per packed micro-batch: a step's share, at most 128 x 1,024 / 4 GPUs = 32,768, trains in one
+    ppo_max_token_len_per_gpu: 32768
+    use_kl_loss: false
+    entropy_coeff: 0.0
+    loss_agg_mode: token-mean
+    fsdp_config:
+      offload_policy: true
+      seed: ${actor_rollout_ref.rollout.seed}
+    policy_loss:
+      loss_mode: bypass_mode
+      rollout_correction:
+        bypass_mode: true
+        loss_type: reinforce
+        rollout_is: null
+        rollout_is_threshold: 2.0
+        rollout_rs: null
+        rollout_is_batch_normalize: false
+        score_centering: false
+    data_loader_seed: ${actor_rollout_ref.rollout.seed}
+  ref:
+    fsdp_config:
+      seed: ${actor_rollout_ref.rollout.seed}
+  rollout:
+    name: vllm
+    seed: 0  # the run seed; every other seed follows it (seed N: actor_rollout_ref.rollout.seed=N)
+    n: 8
+    temperature: 1.0
+    top_p: 1.0
+    top_k: -1
+    calculate_log_probs: true  # sampler logprobs: bypass-mode anchor and mismatch metrics
+    tensor_model_parallel_size: 1  # one vLLM replica per GPU
+    gpu_memory_utilization: 0.9  # KV headroom: a preempted request fails a replay run
+    max_model_len: 1024  # the paper's rl.seq_len: prompt and response together (verl: max_tokens <= 1,024 - prompt)
+    enable_prefix_caching: false  # replay: each request computes its own prompt
+    enable_chunked_prefill: false  # each prompt prefilled whole
+    max_num_batched_tokens: 8192  # >= max_model_len without chunked prefill; several prompts per prefill step
+    load_format: dummy  # vLLM cannot load the bf16 checkpoint into int8 parameters; verl's first sync ships them
+    quantization:
+      config_file: configs/quant/int8.json  # W8A8 linears, experts and head, INT8 embedding rows; the router BF16
+    engine_kwargs:
+      vllm:
+        linear_backend: cutlass  # verl defaults both to deep_gemm, which vLLM's INT8 MoE rejects
+        moe_backend: triton
+        kv_cache_dtype: auto  # BF16, holding K and V on the plain INT4 grid (custom.int4_kv_plain)
+    custom:
+      rounded_add_norm: true  # vLLM's add + RMSNorm on the recorded bf16 stream (verl/sampler_replay/add_norm.py)
+      int4_kv_plain: true  # the paper's INT4 KV rounding (verl/sampler_replay/int4_kv_plain.py)
+
+algorithm:
+  adv_estimator: grpo
+  norm_adv_by_std_in_grpo: false
+  use_kl_in_reward: false
+  rollout_correction:
+    bypass_mode: true  # old_log_prob = sampler log-probs
+    loss_type: reinforce
+    rollout_is: null
+    rollout_is_threshold: 2.0
+    score_centering: false
+
+ray_kwargs:
+  ray_init:
+    runtime_env:
+      env_vars:  # every arm samples with the same vLLM: the V1 model runner, the one replay patches (docs/replay.md)
+        VLLM_USE_V2_MODEL_RUNNER: "0"
+        VLLM_DISABLE_COMPILE_CACHE: "1"
+        TORCHINDUCTOR_EMULATE_PRECISION_CASTS: "1"  # vLLM's compiled ops keep their code's bf16 roundings
+
+trainer:
+  project_name: sampler-replay
+  logger: [console, wandb]
+  total_training_steps: 1000  # the paper's sweep stops at 800
+  test_freq: -1
+  save_freq: 100
+  max_actor_ckpt_to_keep: 1
+  val_before_train: false  # no validation: the paper reports the training reward
+  resume_mode: auto
+  default_local_dir: ${oc.env:SAMPLER_REPLAY_CKPT_DIR}/intellect_math/${trainer.experiment_name}
+  v1:
+    trainer_mode: sync

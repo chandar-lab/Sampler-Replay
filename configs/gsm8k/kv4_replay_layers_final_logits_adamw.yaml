@@ -1,0 +1,34 @@
+# Sampler Replay on GSM8K with the INT4 KV cache (base_kv4.yaml), AdamW at lr 1e-6 (no weight decay, clip 1.0):
+# REINFORCE replaying the sampler's hidden states (every layer's input and the final norm's input and output) and its
+# logits (docs/replay.md).
+hydra:
+  searchpath:
+    - pkg://verl.trainer.config
+
+defaults:
+  - ppo_trainer
+  - base_kv4
+  - _self_
+
+actor_rollout_ref:
+  actor:
+    optim:
+      optimizer: AdamW
+      lr: 1.0e-6
+      weight_decay: 0.0
+      clip_grad: 1.0
+    policy_loss:
+      rollout_correction:
+        rollout_is: null
+        score_centering: false
+  rollout:
+    custom:
+      replay: [layers, final, logits]
+
+algorithm:
+  rollout_correction:
+    rollout_is: null
+    score_centering: false
+
+trainer:
+  experiment_name: check_gsm8k_06b_kv4_adamw_replay_layers_final_logits_p${data.train_batch_size}_seed${actor_rollout_ref.rollout.seed}

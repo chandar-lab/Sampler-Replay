@@ -1,0 +1,43 @@
+# Sampler Replay of the hidden states with the blog's Qwen3.5-0.8B-Base on base_stale64.yaml at B 32 (4 prompts x 8
+# responses per SGD step, 256 prompts a rollout): REINFORCE replaying the residual stream into every layer and the final
+# norm, and the final-norm output, with the trainer's own head (docs/replay.md; the decoder is the vision-language
+# model's language_model). A rollout's files (25 x 1024 x 2 B = 50 KiB a token: ~0.1 TB, 0.44 TB if every response
+# reaches 4,096 tokens) go to the node's disk (SAMPLER_REPLAY_DIR).
+hydra:
+  searchpath:
+    - pkg://verl.trainer.config
+
+defaults:
+  - ppo_trainer
+  - base_stale64
+  - _self_
+
+data:
+  train_batch_size: 256  # prompts per rollout: 64 SGD steps x 4
+
+actor_rollout_ref:
+  model:
+    path: Qwen/Qwen3.5-0.8B-Base
+  actor:
+    ppo_mini_batch_size: 4  # prompts per SGD step (x rollout.n = B 32 responses)
+    policy_loss:
+      rollout_correction:
+        rollout_is: null
+        score_centering: false
+  rollout:
+    custom:
+      replay: [layers, final]
+
+algorithm:
+  rollout_correction:
+    rollout_is: null
+    score_centering: false
+
+ray_kwargs:
+  ray_init:
+    runtime_env:
+      env_vars:
+        SAMPLER_REPLAY_DIR: ${oc.env:SLURM_TMPDIR}/sampler_replay
+
+trainer:
+  experiment_name: gsm8k_qwen35_08b_stale64_replay_layers_final_b32_seed${actor_rollout_ref.rollout.seed}

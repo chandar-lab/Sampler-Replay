@@ -1,0 +1,124 @@
+[project]
+name = "sampler-replay"
+version = "0.1.0"
+description = "Sampler Replay on verl: the trainer replays the sampler's hidden states and logits."
+requires-python = "==3.12.*"
+# verl's package is vendored at ./verl (verl main, commit in verl/UPSTREAM) and
+# imported from PYTHONPATH (run.sh), not installed. Its dependencies are
+# inlined below from verl's pyproject extras at that commit: verl-core + fsdp here, the rollout engine
+# (vllm) as a dependency group. Megatron-only deps (mbridge, TE, apex) are left out.
+dependencies = [
+    # verl-core
+    "TransferQueue>=0.1.11",
+    "pyzmq",
+    "msgspec",
+    "accelerate",
+    "codetiming",
+    "datasets",
+    "dill",
+    "hydra-core",
+    "numpy>=2.0.0",
+    "pandas",
+    "peft",
+    "pyarrow>=19.0.0",
+    "pybind11",
+    "pylatexenc",
+    "transformers==5.12.1",
+    "ray[default]>=2.41.0",
+    "torchdata",
+    "tensordict>=0.8.0,<=0.10.0,!=0.9.0",
+    "wandb",
+    "packaging>=20.0",
+    "tensorboard",
+    "fastapi",
+    "uvicorn",
+    "mathruler",
+    "qwen_vl_utils",
+    "torchcodec",
+    "cachetools",
+    "einops",
+    "nvtx",
+    "pytest",
+    "pytest-asyncio",
+    "pytest-rerunfailures",
+    # fsdp: torch 2.13.0+cu130, flash-attn 2.8.3, cupy (weight sync), liger-kernel
+    "torch==2.13.0",
+    "torchvision==0.28.0",
+    "torchaudio==2.11.0",
+    "flash-attn==2.8.3",
+    "cupy-cuda13x==14.0.1",
+    "liger-kernel==0.8.4",
+    "trl==0.27.0",
+    "flash-linear-attention==0.5.2",
+    # flashinfer's AOT kernels for flashinfer-python 0.6.18 (vLLM): no per-job JIT compile.
+    "flashinfer-jit-cache==0.6.18",
+    # Sokoban boards and their simulator (verl/utils/reward_score/sokoban.py, tools/prepare_data.py): generation
+    # is seeded per index, pin the exact version.
+    "reasoning-gym==0.1.25",
+    # INTELLECT-2-only-math reward (verl/utils/reward_score/math_verify.py); its parser runs on the ANTLR 4.9.3 runtime
+    # hydra-core pins.
+    "math-verify==0.9.0",
+]
+
+[dependency-groups]
+# The rollout engine. Plain `uv sync` builds .venv with it.
+vllm = ["vllm==0.29.0"]
+dev = ["ipykernel"]
+
+[tool.uv]
+# Not an installable package: the code runs from the repository root on PYTHONPATH (run.sh).
+package = false
+default-groups = ["vllm", "dev"]
+# Linux x86_64 only; don't resolve for other platforms.
+environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
+# Mirrors upstream verl's [tool.uv].override-dependencies: one transformers and `kernels` in its window.
+override-dependencies = [
+    "transformers==5.12.1",
+    "numpy>=2.0.0",
+    "kernels>=0.14.1,<0.15",
+    "nvidia-cusparselt-cu13==0.8.0",
+    "cuda-tile==1.6.0",
+]
+# Match the versions verl's CI lock tests at the pinned commit for the distributed runtime and the
+# numpy ABI (numba/cupy); everything else follows verl's own pins above.
+constraint-dependencies = [
+    "ray==2.55.1",
+    "numpy==2.4.6",
+    # CUDA compiler toolchain for runtime JIT (vLLM/flashinfer; CUDA_HOME in run.sh) on
+    # torch's CUDA 13.0. These wheels are unpinned transitive deps and otherwise resolve to mixed
+    # 13.2-13.4 releases: nvcc 13.0 + nvvm 13.2 emits PTX 9.2 that ptxas 13.0 rejects.
+    "nvidia-cuda-nvcc==13.0.*",
+    "nvidia-nvvm==13.0.*",
+    "nvidia-cuda-crt==13.0.*",
+    "nvidia-cuda-cccl==13.0.*",
+]
+
+# As upstream verl: TransferQueue installs without its own deps (an unbounded ray[default], a tensordict
+# at verl's cap, storage-backend extras); the list above supplies what it imports.
+[[tool.uv.dependency-metadata]]
+name = "TransferQueue"
+requires-dist = []
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu130" }
+torchvision = { index = "pytorch-cu130" }
+torchaudio = { index = "pytorch-cu130" }
+# Prebuilt cu130 / torch 2.13 / cp312 wheel from the verl wheelhouse, pinned by URL: the wheelhouse
+# reuses this filename for every torch build, so resolving through its index can silently pick an
+# ABI-incompatible one.
+flash-attn = { url = "https://github.com/verl-project/verl-wheelhouse/releases/download/flash-attention-v2.8.3-py3.12-torch2.13.0-cu130/flash_attn-2.8.3-cp312-cp312-linux_x86_64.whl" }
+flashinfer-jit-cache = { url = "https://github.com/flashinfer-ai/flashinfer/releases/download/v0.6.18/flashinfer_jit_cache-0.6.18+cu130-cp39-abi3-manylinux_2_28_x86_64.whl" }
+
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true
+
+# verl's lint and format settings (ruff 0.12.2 in its pre-commit), for verl/sampler_replay and tools
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+isort = {known-first-party = ["verl"]}
+select = ["E", "F", "UP", "B", "I", "G"]
+ignore = ["F405", "F403", "E731", "B007", "UP032", "G004", "UP045", "UP035"]

@@ -1,0 +1,38 @@
+# The base of the GSM8K staleness-64 runs, after the Drift and Distance blog's Figure 15 (rl-cookbook.github.io/
+# sc-drift-and-distance): its data (tools/prepare_data.py gsm8k_drift) and +1 / -1 reward (verl's math_dapo), 8
+# responses a prompt, plain SGD at lr 0.03, the Dr. GRPO loss, 20 rollouts. Staleness 64: each rollout of 64 x 8
+# prompts is trained as 64 SGD steps of 8 prompts (B 64 responses), the sampler's weights refreshed once per rollout;
+# the B 32 leaves train 64 x 4 prompts a rollout. The leaves also set the blog's model, Qwen3.5-0.8B-Base.
+defaults:
+  - base
+  - _self_
+
+data:
+  train_files: ${oc.env:SAMPLER_REPLAY_SCRATCH}/data/gsm8k_drift/train_gsm8k.parquet
+  val_files: ${oc.env:SAMPLER_REPLAY_SCRATCH}/data/gsm8k_drift/val_gsm8k500.parquet  # loaded even with validation off
+  train_batch_size: 512  # prompts per rollout: 64 SGD steps x 8
+  max_prompt_length: 2048
+
+reward:
+  custom_reward_function:
+    path: null  # verl's default_compute_score: data_source math_dapo -> math_dapo.compute_score
+
+actor_rollout_ref:
+  actor:
+    ppo_mini_batch_size: 8  # prompts per SGD step (x rollout.n = B 64 responses)
+    loss_agg_mode: seq-mean-token-sum-norm  # the blog's: the mini-batch's token sum / (B x 4096)
+    loss_scale_factor: 4096
+    optim:
+      optimizer: SGD
+      lr: 0.03
+      weight_decay: 0.0
+      clip_grad: 1.0e+9  # no clipping
+  rollout:
+    n: 8
+    max_model_len: 6144  # max_prompt_length + max_response_length
+
+trainer:
+  total_training_steps: 20  # 1,280 SGD steps
+  val_before_train: false  # no validation: Figure 15 plots the training reward and the KL
+  test_freq: -1
+  save_freq: 1

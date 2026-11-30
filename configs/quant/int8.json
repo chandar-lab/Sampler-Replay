@@ -1,0 +1,56 @@
+{
+  "quant_method": "compressed-tensors",
+  "format": "mixed-precision",
+  "quantization_status": "compressed",
+  "config_groups": {
+    "w8a8": {
+      "targets": [
+        "Linear",
+        "re:.*mlp\\.experts\\..*",
+        "re:.*lm_head$"
+      ],
+      "weights": {
+        "num_bits": 8,
+        "type": "int",
+        "symmetric": true,
+        "strategy": "channel",
+        "dynamic": false,
+        "zp_dtype": null,
+        "observer": "memoryless_minmax",
+        "observer_kwargs": {}
+      },
+      "input_activations": {
+        "num_bits": 8,
+        "type": "int",
+        "symmetric": true,
+        "strategy": "token",
+        "dynamic": true,
+        "zp_dtype": null,
+        "observer_kwargs": {}
+      },
+      "format": "int-quantized"
+    },
+    "embedding": {
+      "targets": [
+        "re:.*embed_tokens$"
+      ],
+      "weights": {
+        "num_bits": 8,
+        "type": "int",
+        "symmetric": true,
+        "strategy": "channel",
+        "dynamic": false,
+        "zp_dtype": null,
+        "observer": "memoryless_minmax",
+        "observer_kwargs": {}
+      },
+      "format": "pack-quantized"
+    }
+  },
+  "ignore": [
+    "re:.*mlp\\.gate$"
+  ],
+  "kv_cache_scheme": null,
+  "sparsity_config": {},
+  "global_compression_ratio": null
+}

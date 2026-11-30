@@ -1,0 +1,11 @@
+# environment
+.venv
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+
+# runtime artifacts
+wandb/
+outputs/
+slurm-*.out
+*.log

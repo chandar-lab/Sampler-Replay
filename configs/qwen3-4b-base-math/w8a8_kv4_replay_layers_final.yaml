@@ -1,0 +1,53 @@
+# Sampler Replay on DAPO-en with the W8A8 + INT4 KV sampler (base_w8a8_kv4.yaml: INT8 attention and MLP weights on INT8
+# activations, INT4 KV cache; the head and the embedding are not quantized, BF16 and tied, so the trainer's own BF16
+# head matches the sampler's): REINFORCE in bypass mode replaying the residual stream into every layer and the final
+# norm and the final-norm output (docs/replay.md), no SC or TIS. DAPO-en's data (tools/prepare_data.py dapo_en): 14,122
+# English prompts and AIME 2024/2025 in DAPO's "Answer:" format through Qwen's chat template, DAPO's +-1 reward
+# (math_dapo).
+hydra:
+  searchpath:
+    - pkg://verl.trainer.config
+
+defaults:
+  - ppo_trainer
+  - base_w8a8_kv4
+  - _self_
+
+data:
+  train_files: ${oc.env:SAMPLER_REPLAY_SCRATCH}/data/dapo_en/train.parquet
+  val_files:
+    - ${oc.env:SAMPLER_REPLAY_SCRATCH}/data/dapo_en/aime2024.parquet
+    - ${oc.env:SAMPLER_REPLAY_SCRATCH}/data/dapo_en/aime2025.parquet
+
+actor_rollout_ref:
+  actor:
+    policy_loss:
+      loss_mode: bypass_mode
+      rollout_correction:
+        bypass_mode: true
+        loss_type: reinforce
+        rollout_is: null
+        rollout_is_threshold: 2.0  # unused without rollout_is; must match the algorithm block
+        score_centering: false
+  rollout:
+    custom:
+      replay: [layers, final]
+
+algorithm:
+  rollout_correction:
+    bypass_mode: true
+    loss_type: reinforce
+    rollout_is: null
+    rollout_is_threshold: 2.0
+    score_centering: false
+
+ray_kwargs:
+  ray_init:
+    runtime_env:
+      env_vars:
+        # replay files on the node's local disk, not in RAM: past ~6k tokens of mean response a step's files
+        # outgrow a 500 GB node (docs/replay.md)
+        SAMPLER_REPLAY_DIR: ${oc.env:SLURM_TMPDIR}/sampler_replay
+
+trainer:
+  experiment_name: dapo_en_4b_w8a8kv4_replay_layers_final_seed${actor_rollout_ref.rollout.seed}
