@@ -1,0 +1,36 @@
+# Qwen3-0.6B on Countdown with a stale sampler (bf16): its weights are a snapshot of the trainer's taken every 65 steps
+# (sampler.staleness=64 extra rollouts per snapshot), so its rollouts lag the trainer by up to 64 SGD steps.
+# Score centering (the sampler's top-128 log-probs) on top of TIS (token ratio clamped at 2).
+#
+#   python train_rl.py config=configs/06b-stale64-tis-sc.yaml run.seed=0
+#
+# Run name and W&B id: 06b-stale64-tis-sc-seed<run.seed>.
+model:
+  source: Qwen/Qwen3-0.6B
+env:
+  id: countdown
+  prompt_format: chat
+dtypes:
+  sampler: bfloat16
+sampler:
+  kv_quant_bits: 0
+  weight_noise_scale: 0.0
+  staleness: 64
+  vocab_logprobs: 128
+rl:
+  num_prompts: 64
+  seq_len: 512
+  sc: true
+  is:
+    level: token
+    high: 2.0
+    outside: clamp
+eval:
+  num_prompts: 64
+  every_steps: 25
+stop:
+  steps: 1200
+  collapse: 0
+opt:
+  optimizer: sgd
+  lr: 0.01

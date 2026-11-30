@@ -1,0 +1,35 @@
+# Qwen3-0.6B on Countdown with an INT8 sampler (weights, activations and KV cache).
+# Plain REINFORCE (no IS, no score centering) plus the KL to the sampler: rl.sampler_kl_coef 0.01 x the k3 estimate
+# of KL(sampler || trainer), r - 1 - log r with r = p / q at each sampled token.
+#
+#   python train_rl.py config=configs/06b-int8-pg-k3-1e-2.yaml run.seed=0
+#
+# Run name and W&B id: 06b-int8-pg-k3-1e-2-seed<run.seed>.
+model:
+  source: Qwen/Qwen3-0.6B
+env:
+  id: countdown
+  prompt_format: chat
+dtypes:
+  sampler: int8
+sampler:
+  kv_quant_bits: 8
+  weight_noise_scale: 0.0
+  staleness: 0
+  vocab_logprobs: 128  # without SC only for the kl_head metric, as in the paper's PG arms
+rl:
+  num_prompts: 64
+  seq_len: 512
+  sc: false
+  sampler_kl_coef: 0.01
+  is:
+    level: null
+eval:
+  num_prompts: 64
+  every_steps: 25
+stop:
+  steps: 1500
+  collapse: 0
+opt:
+  optimizer: sgd
+  lr: 0.01

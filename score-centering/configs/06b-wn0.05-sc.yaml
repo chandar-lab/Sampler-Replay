@@ -1,0 +1,34 @@
+# Qwen3-0.6B on Countdown with fixed Gaussian noise on the sampler's weights (bf16 sampler): it holds w + delta,
+# delta = 0.05 * eps * w0 with w0 the initial weights and eps ~ N(0, 1), drawn once per run.
+# Score centering (the sampler's top-128 log-probs), no IS correction.
+#
+#   python train_rl.py config=configs/06b-wn0.05-sc.yaml run.seed=0
+#
+# Run name and W&B id: 06b-wn0.05-sc-seed<run.seed>.
+model:
+  source: Qwen/Qwen3-0.6B
+env:
+  id: countdown
+  prompt_format: chat
+dtypes:
+  sampler: bfloat16
+sampler:
+  kv_quant_bits: 0
+  weight_noise_scale: 0.05
+  staleness: 0
+  vocab_logprobs: 128
+rl:
+  num_prompts: 64
+  seq_len: 512
+  sc: true
+  is:
+    level: null
+eval:
+  num_prompts: 64
+  every_steps: 20
+stop:
+  steps: 3000
+  collapse: 0
+opt:
+  optimizer: sgd
+  lr: 0.01

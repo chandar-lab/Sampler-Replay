@@ -1,0 +1,37 @@
+# configs/06b-stale64-pg-replay-layers.yaml with Activation Trust Weighting (ATW,
+# rl.replay_atw_threshold=1e-4): each token's REINFORCE term is weighted by max(0, 1 - d / 1e-4), where d = 1 - the
+# lowest cosine over the decoder layers between the trainer's layer output, computed from the replayed input, and the
+# sampler's, at the position that sampled the token.
+#
+#   python train_rl.py config=configs/06b-stale64-pg-replay-layers-atw1e-4.yaml run.seed=0
+#
+# Run name and W&B id: 06b-stale64-pg-replay-layers-atw1e-4-seed<run.seed>.
+model:
+  source: Qwen/Qwen3-0.6B
+env:
+  id: countdown
+  prompt_format: chat
+dtypes:
+  sampler: bfloat16
+sampler:
+  kv_quant_bits: 0
+  weight_noise_scale: 0.0
+  staleness: 64
+  vocab_logprobs: 128  # without SC only for the kl_head metric, as in the paper's PG arms
+rl:
+  num_prompts: 64
+  seq_len: 512
+  sc: false
+  is:
+    level: null
+  replay: [layers]
+  replay_atw_threshold: 1.0e-4
+eval:
+  num_prompts: 64
+  every_steps: 25
+stop:
+  steps: 1200
+  collapse: 0
+opt:
+  optimizer: sgd
+  lr: 0.01

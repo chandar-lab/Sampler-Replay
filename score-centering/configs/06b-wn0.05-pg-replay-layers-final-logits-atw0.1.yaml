@@ -1,0 +1,39 @@
+# configs/06b-wn0.05-pg-replay-layers-final-logits.yaml with Activation Trust Weighting (ATW,
+# rl.replay_atw_threshold=0.1): each token's REINFORCE term is weighted by max(0, 1 - d / 0.1), where d = 1 - the
+# lowest cosine over the decoder layers between the trainer's layer output, computed from the replayed input, and the
+# sampler's, at the position that sampled the token.
+#
+#   python train_rl.py config=configs/06b-wn0.05-pg-replay-layers-final-logits-atw0.1.yaml run.seed=0
+#
+# Run name and W&B id: 06b-wn0.05-pg-replay-layers-final-logits-atw0.1-seed<run.seed>.
+model:
+  source: Qwen/Qwen3-0.6B
+env:
+  id: countdown
+  prompt_format: chat
+dtypes:
+  sampler: bfloat16
+sampler:
+  shard:
+    tp: 1
+  kv_quant_bits: 0
+  weight_noise_scale: 0.05
+  staleness: 0
+  vocab_logprobs: full
+rl:
+  num_prompts: 64
+  seq_len: 512
+  sc: false
+  is:
+    level: null
+  replay: [layers, final, logits]
+  replay_atw_threshold: 0.1
+eval:
+  num_prompts: 64
+  every_steps: 20
+stop:
+  steps: 3000
+  collapse: 0
+opt:
+  optimizer: sgd
+  lr: 0.01
