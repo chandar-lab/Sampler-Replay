@@ -3,6 +3,8 @@
 # Sampler Replay: Train The Sampler Not The Trainer in Reinforcement Learning with Verifiable Rewards
 
 <p>
+  <a href="https://arxiv.org/abs/2611.41862"><b>Paper</b></a> •
+  <a href="https://chandar-lab.github.io/Sampler-Replay/"><b>Blog</b></a> •
   <a href="#tldr"><b>TL;DR</b></a> •
   <a href="#usage"><b>Usage</b></a> •
   <a href="#codebase-overview"><b>Codebase</b></a> •
@@ -24,7 +26,7 @@
 
 ## Updates
 
-* November 2026: 🎉 We release our paper and codebase.
+* November 2026: 🎉 We release our [paper](https://arxiv.org/abs/2611.41862), [blog post](https://chandar-lab.github.io/Sampler-Replay/) and codebase.
 
 ## TL;DR
 
@@ -91,7 +93,7 @@ The paper's figures and their configs (Countdown runs with the JAX trainer in [`
 
 ```bash
 ├── configs/              # one YAML per run: gsm8k/, qwen3-4b-base-math/, sokoban/, intellect_math/; quant/: samplers
-├── docs/                 # replay.md and quantization.md: how it works, design choices
+├── docs/                 # the blog post (index.html, GitHub Pages); replay.md and quantization.md: how it works, design choices
 ├── score-centering/      # the JAX trainer of the Countdown experiments, with Sampler Replay and ATW
 ├── tools/                # data preparation
 ├── verl/                 # verl at upstream commit dc709af
@@ -135,13 +137,13 @@ Calls from the vendored verl files into these modules are marked `# Sampler Repl
 ## Citation
 
 ```bibtex
-@misc{,
+@misc{aghajohari2026samplerreplay,
       title={Sampler Replay: Train The Sampler Not The Trainer in Reinforcement Learning with Verifiable Rewards},
-      author={},
-      year={},
-      eprint={},
+      author={Milad Aghajohari and Kamran Chitsaz and Sarath Chandar and Alessandro Sordoni and Michael Noukhovitch and Aaron Courville},
+      year={2026},
+      eprint={2611.41862},
       archivePrefix={arXiv},
       primaryClass={cs.LG},
-      url={},
+      url={https://arxiv.org/abs/2611.41862},
 }
 ```
